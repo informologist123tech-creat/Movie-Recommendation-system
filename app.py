@@ -1,14 +1,18 @@
 
-import requests
+
 import streamlit as st
 
-# =============================
-# CONFIG
-# =============================
-API_BASE = "https://movie-rec-466x.onrender.com" or "http://127.0.0.1:8000"
+st.set_page_config(
+    page_title="Movie Recommender",
+    page_icon="🎬",
+    layout="wide"
+)
+
+import backend
+
 TMDB_IMG = "https://image.tmdb.org/t/p/w500"
 
-st.set_page_config(page_title="Movie Recommender", page_icon="🎬", layout="wide")
+
 
 # =============================
 # STYLES (minimal modern)
@@ -60,68 +64,51 @@ def goto_details(tmdb_id: int):
     st.query_params["id"] = str(int(tmdb_id))
     st.rerun()
 
+# =============================
+# LOCAL BACKEND INTEGRATION
+# =============================
 
-# =============================
-# API HELPERS
-# =============================
-@st.cache_data(ttl=30)  # short cache for autocomplete
+@st.cache_data(ttl=30)
 def api_get_json(path: str, params: dict | None = None):
+
+    params = params or {}
+
     try:
-        r = requests.get(f"{API_BASE}{path}", params=params, timeout=25)
-        if r.status_code >= 400:
-            return None, f"HTTP {r.status_code}: {r.text[:300]}"
-        return r.json(), None
-    except Exception as e:
-        return None, f"Request failed: {e}"
-
-
-def poster_grid(cards, cols=6, key_prefix="grid"):
-    if not cards:
-        st.info("No movies to show.")
-        return
-
-    rows = (len(cards) + cols - 1) // cols
-    idx = 0
-    for r in range(rows):
-        colset = st.columns(cols)
-        for c in range(cols):
-            if idx >= len(cards):
-                break
-            m = cards[idx]
-            idx += 1
-
-            tmdb_id = m.get("tmdb_id")
-            title = m.get("title", "Untitled")
-            poster = m.get("poster_url")
-
-            with colset[c]:
-                if poster:
-                    st.image(poster, width="stretch")
-                else:
-                    st.write("🖼️ No poster")
-
-                if st.button("Open", key=f"{key_prefix}_{r}_{c}_{idx}_{tmdb_id}"):
-                    if tmdb_id:
-                        goto_details(tmdb_id)
-
-                st.markdown(
-                    f"<div class='movie-title'>{title}</div>", unsafe_allow_html=True
-                )
-
-
-def to_cards_from_tfidf_items(tfidf_items):
-    cards = []
-    for x in tfidf_items or []:
-        tmdb = x.get("tmdb") or {}
-        if tmdb.get("tmdb_id"):
-            cards.append(
-                {
-                    "tmdb_id": tmdb["tmdb_id"],
-                    "title": tmdb.get("title") or x.get("title") or "Untitled",
-                    "poster_url": tmdb.get("poster_url"),
-                }
+        if path == "/home":
+            result = backend.get_home(
+                category=params.get("category", "popular"),
+                limit=int(params.get("limit", 24))
             )
-    return cards
+
+        elif path == "/tmdb/search":
+            result = backend.search_movies(
+                query=params["query"]
+            )
+
+        elif path.startswith("/movie/id/"):
+            movie_id = int(path.split("/")[-1])
+            result = backend.get_movie_details(movie_id)
+
+        elif path == "/movie/search":
+            result = backend.get_search_bundle(
+                query=params["query"],
+                tfidf_top_n=int(params.get("tfidf_top_n", 12)),
+                genre_limit=int(params.get("genre_limit", 12))
+            )
+
+        elif path == "/recommend/genre":
+            result = backend.get_genre_recommendations(
+                movie_id=int(params["tmdb_id"]),
+                limit=int(params.get("limit", 18))
+            )
+
+        else:
+            return None, f"Unknown backend route: {path}"
+
+        return result, None
+
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
 
 
 # =============================
@@ -200,6 +187,90 @@ def parse_tmdb_search_to_cards(data, keyword: str, limit: int = 24):
 
 
 # =============================
+# FRONTEND HELPER FUNCTIONS
+# =============================
+
+def to_cards_from_tfidf_items(items):
+    """
+    Convert TF-IDF recommendation items into
+    the card format used by poster_grid().
+    """
+    cards = []
+
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+
+        tmdb_id = item.get("tmdb_id") or item.get("id")
+        title = item.get("title") or item.get("name")
+
+        if not tmdb_id or not title:
+            continue
+
+        poster_url = item.get("poster_url")
+
+        if not poster_url and item.get("poster_path"):
+            poster_url = f"{TMDB_IMG}{item['poster_path']}"
+
+        cards.append({
+            "tmdb_id": int(tmdb_id),
+            "title": title,
+            "poster_url": poster_url
+        })
+
+    return cards
+
+
+def poster_grid(cards, cols=6, key_prefix="movies"):
+    """
+    Display movie cards in a responsive grid.
+    Clicking a movie opens its details page.
+    """
+
+    if not cards:
+        st.info("No movies available.")
+        return
+
+    columns = st.columns(cols)
+
+    for i, movie in enumerate(cards):
+
+        if not isinstance(movie, dict):
+            continue
+
+        tmdb_id = movie.get("tmdb_id") or movie.get("id")
+        title = movie.get("title") or movie.get("name", "Unknown")
+
+        poster_url = movie.get("poster_url")
+
+        if not poster_url and movie.get("poster_path"):
+            poster_url = f"{TMDB_IMG}{movie['poster_path']}"
+
+        with columns[i % cols]:
+
+            if poster_url:
+                st.image(poster_url, width="stretch")
+            else:
+                st.markdown("🖼️ Poster unavailable")
+
+            st.markdown(
+                f"<div class='movie-title'>{title}</div>",
+                unsafe_allow_html=True
+            )
+
+            if tmdb_id:
+                if st.button(
+                    "View Details",
+                    key=f"{key_prefix}_{tmdb_id}_{i}",
+                    use_container_width=True
+                ):
+                    goto_details(int(tmdb_id))
+
+                    
+
+
+
+# =============================
 # SIDEBAR (clean)
 # =============================
 with st.sidebar:
@@ -215,6 +286,9 @@ with st.sidebar:
         index=0,
     )
     grid_cols = st.slider("Grid columns", 4, 8, 6)
+
+
+
 
 # =============================
 # HEADER
@@ -373,6 +447,7 @@ elif st.session_state.view == "details":
                 st.warning("No recommendations available right now.")
     else:
         st.warning("No title available to compute recommendations.")
+
 
 
 

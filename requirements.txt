@@ -1,13 +1,9 @@
 
 
-fastapi
-uvicorn
-python-dotenv
-httpx
+streamlit
 pandas
 numpy
 scipy
 scikit-learn
-
-streamlit
-
+requests
+python-dotenv
